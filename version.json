@@ -1,8 +1,8 @@
 {
-  "versionCode": 9,
-  "versionName": "2.7",
+  "versionCode": 10,
+  "versionName": "2.8",
   "apkUrl": "https://github.com/sehan-maker/MilkMate-v2/releases/latest/download/MilkMate.apk",
-  "whatsNew": "Clean MilkMate intro aur direct GitHub auto-update",
+  "whatsNew": "New MilkMate update ready",
   "enabled": true,
-  "mandatory": false
+  "mandatory": true
 }
