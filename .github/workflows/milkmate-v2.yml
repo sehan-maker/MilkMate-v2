@@ -1,89 +1,201 @@
-name: MilkMate v2 CopyPaste Build
+name: MilkMate Auto Build & Release
 
 on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'milkmate_project_*.zip'
   workflow_dispatch:
     inputs:
       version_code:
-        description: "Version Code (v2 = 2, v3 = 3)"
-        required: true
-        default: "2"
+        description: 'Version Code (khaali chhodo to auto +1)'
+        required: false
+        default: ''
       version_name:
-        description: "Version Name (e.g. 2.0, 3.0)"
-        required: true
-        default: "2.0"
+        description: 'Version Name (khaali chhodo to auto +0.1)'
+        required: false
+        default: ''
+      whats_new:
+        description: 'Update notes (optional)'
+        required: false
+        default: ''
+      mandatory:
+        description: 'Full Update Card (true = blocking card, false = banner)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
 
 jobs:
-  build:
+  build-and-release:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Unpack Android project and fix Kotlin
+      - name: Resolve Version (Auto or Manual)
+        id: ver
+        env:
+          IN_CODE: ${{ github.event.inputs.version_code }}
+          IN_NAME: ${{ github.event.inputs.version_name }}
+          IN_NOTES: ${{ github.event.inputs.whats_new }}
+          IN_MAND: ${{ github.event.inputs.mandatory }}
+          EVENT_NAME: ${{ github.event_name }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
         run: |
-          ZIP_FILE=$(ls -1v milkmate_project*.zip | tail -n 1)
-          echo "Using zip: $ZIP_FILE"
-          unzip -o "$ZIP_FILE" -d .
-          if [ -f index.html ]; then
-            cp index.html app/src/main/assets/index.html
-          fi
-          printf "\ndependencies {\n    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')\n    constraints {\n        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22')\n        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22')\n    }\n}\n" >> app/build.gradle
+          python3 - << 'PY'
+          import json, os
 
-      - name: Set up JDK 17
+          cur_code, cur_name, cur_mand = 9, "2.7", True
+          if os.path.exists("version.json"):
+              try:
+                  with open("version.json", "r", encoding="utf-8") as f:
+                      d = json.load(f)
+                  cur_code = int(d.get("versionCode", cur_code))
+                  cur_name = str(d.get("versionName", cur_name))
+                  cur_mand = bool(d.get("mandatory", True))
+              except Exception:
+                  pass
+
+          def bump_name(v):
+              parts = v.strip().split(".")
+              if len(parts) >= 2 and parts[-1].isdigit():
+                  parts[-1] = str(int(parts[-1]) + 1)
+                  return ".".join(parts)
+              return f"{v}.1"
+
+          in_code = os.environ.get("IN_CODE", "").strip()
+          in_name = os.environ.get("IN_NAME", "").strip()
+          in_notes = os.environ.get("IN_NOTES", "").replace("\r", " ").replace("\n", " ").strip()
+          in_mand = os.environ.get("IN_MAND", "").strip().lower()
+          ev = os.environ.get("EVENT_NAME", "")
+
+          new_code = int(in_code) if in_code.isdigit() else (cur_code + 1)
+          new_name = in_name if in_name else bump_name(cur_name)
+
+          if ev == "workflow_dispatch" and in_mand in ("true", "false"):
+              mandatory = (in_mand == "true")
+          else:
+              mandatory = cur_mand
+
+          if in_notes:
+              whats_new = in_notes
+          else:
+              first_line = (os.environ.get("COMMIT_MSG") or "").splitlines()[0].strip() if os.environ.get("COMMIT_MSG") else ""
+              whats_new = first_line if (first_line and not first_line.lower().startswith(("add files", "upload", "update version"))) else f"MilkMate v{new_name} update ready"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"code={new_code}\n")
+              out.write(f"name={new_name}\n")
+              out.write(f"tag=v{new_name}\n")
+              out.write(f"mandatory={'true' if mandatory else 'false'}\n")
+              out.write(f"notes={whats_new}\n")
+
+          print(f"Resolved Version: v{new_name} (Build {new_code}), mandatory={mandatory}")
+          PY
+
+      - name: Setup JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
-          java-version: "17"
+          distribution: 'temurin'
+          java-version: '17'
 
-      - name: Prepare Permanent Signing Keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > app/release.jks
-            echo "CREATED_NEW_KEY=false" >> $GITHUB_ENV
-          else
-            if [ "${{ inputs.version_code }}" != "2" ]; then
-              echo "ERROR: KEYSTORE_BASE64 secret missing!"
-              exit 1
-            fi
-            keytool -genkeypair -v -keystore app/release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias "$KEY_ALIAS" -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" -dname "CN=MilkMate, OU=Family, O=Sehan, L=Dwarka, S=Gujarat, C=IN"
-            mkdir -p keystore-backup
-            cp app/release.jks keystore-backup/milkmate-release.jks
-            base64 -w 0 app/release.jks > keystore-backup/KEYSTORE_BASE64.txt
-            echo "CREATED_NEW_KEY=true" >> $GITHUB_ENV
-          fi
-
-      - name: Set up Gradle
+      - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.7"
+          gradle-version: '8.7'
+
+      - name: Unzip latest MilkMate project & decode keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 || secrets.MILKMATE_KEYSTORE_BASE64 || secrets.SIGNING_KEY || secrets.KEYSTORE_B64 }}
+        run: |
+          ZIP_FILE=$(ls -1 milkmate_project_*.zip 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$ZIP_FILE" ]; then
+            echo "::error::Repo mein koi milkmate_project_*.zip file nahi mili!"
+            exit 1
+          fi
+          echo "Using project zip: $ZIP_FILE"
+          rm -rf build_src
+          mkdir -p build_src
+          unzip -q "$ZIP_FILE" -d build_src
+
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::error::Keystore secret nahi mila! GitHub Secrets mein KEYSTORE_BASE64 naam check karein."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > build_src/app/release.jks
 
       - name: Build Signed Release APK
         env:
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          gradle assembleRelease --no-build-cache -PversionCode=${{ inputs.version_code }} -PversionName=${{ inputs.version_name }}
-          mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk "dist/MilkMate-v${{ inputs.version_name }}.apk"
+          cd build_src
+          gradle assembleRelease \
+            -PversionCode="${{ steps.ver.outputs.code }}" \
+            -PversionName="${{ steps.ver.outputs.name }}" \
+            --no-daemon
 
-      - name: Upload Signed APK
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::Signed app-release.apk nahi bani! Keystore secrets check karein."
+            exit 1
+          fi
+          cp "$APK_PATH" ../MilkMate.apk
+          ls -lh ../MilkMate.apk
+
+      - name: Publish GitHub Release (Auto-Upload MilkMate.apk)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          WHATS_NEW: ${{ steps.ver.outputs.notes }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "MilkMate.apk" --clobber
+            gh release edit "$TAG" --title "MilkMate $TAG" --notes "$WHATS_NEW" --latest
+          else
+            gh release create "$TAG" "MilkMate.apk" --title "MilkMate $TAG" --notes "$WHATS_NEW" --latest
+          fi
+
+      - name: Auto-Update version.json
+        env:
+          V_CODE: ${{ steps.ver.outputs.code }}
+          V_NAME: ${{ steps.ver.outputs.name }}
+          V_NOTES: ${{ steps.ver.outputs.notes }}
+          V_MAND: ${{ steps.ver.outputs.mandatory }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - << 'PY'
+          import json, os
+
+          data = {
+              "versionCode": int(os.environ["V_CODE"]),
+              "versionName": os.environ["V_NAME"],
+              "apkUrl": f"https://github.com/{os.environ['REPO']}/releases/latest/download/MilkMate.apk",
+              "whatsNew": os.environ["V_NOTES"],
+              "enabled": True,
+              "mandatory": os.environ["V_MAND"] == "true"
+          }
+          with open("version.json", "w", encoding="utf-8") as f:
+              json.dump(data, f, indent=2)
+              f.write("\n")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add version.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update version.json to v${{ steps.ver.outputs.name }} [skip ci]"
+            git push
+          fi
+
+      - name: Upload APK Backup Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: MilkMate-v${{ inputs.version_name }}-APK
-          path: dist/*.apk
-          retention-days: 30
-
-      - name: Upload Permanent Keystore Backup
-        if: env.CREATED_NEW_KEY == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: SAVE-THIS-KEYSTORE-BACKUP
-          path: keystore-backup/*
-          retention-days: 30
+          name: MilkMate-v${{ steps.ver.outputs.name }}-APK
+          path: MilkMate.apk
+          retention-days: 14
